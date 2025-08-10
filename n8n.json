@@ -1,0 +1,47 @@
+{
+  "name": "Weekly Login Report",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "<YOUR_WEBHOOK_PATH>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-16, 0],
+      "name": "Webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build ONE HTML message with strict dedup (base-key + id-key)\nconst req  = $json?.body ?? $json ?? {};\nconst rows = Array.isArray(req.items) ? req.items : [];\n\nconst WINDOW_SECONDS = 10;\nconst esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');\n\nconst parsed = rows.map(r => ({\n  ts: new Date(r.Timestamp || `${r.Date} ${r.Time}`),\n  Date: r.Date, Time: r.Time,\n  User: r.User || '',\n  Computer: (r.Computer && r.Computer !== '-') ? r.Computer : (req.computerName || ''),\n  IpAddress: r.IpAddress || '',\n  LogonType: Number(r.LogonType),\n  LogonTypeName: r.LogonTypeName || '',\n  LogonId: r.LogonId || ''\n})).filter(r => !Number.isNaN(r.ts.getTime())).sort((a,b) => a.ts - b.ts);\n\nconst deduped = [];\nconst lastByBase = new Map();\nconst lastById   = new Map();\nfor (const r of parsed) {\n  const baseKey = `${r.User}|${r.Computer}|${r.LogonType}`;\n  const idKey   = `${baseKey}|${r.LogonId || ''}`;\n  const within = (prevTs) => prevTs && ((r.ts - prevTs) / 1000 <= WINDOW_SECONDS);\n  if (within(lastByBase.get(baseKey)) || within(lastById.get(idKey))) continue;\n  lastByBase.set(baseKey, r.ts);\n  lastById.set(idKey, r.ts);\n  deduped.push(r);\n}\n\nconst byDay = new Map();\nfor (const r of deduped) {\n  if (!byDay.has(r.Date)) byDay.set(r.Date, []);\n  const method = r.LogonType === 2 ? 'interactive' : r.LogonType === 7 ? 'unlock' : r.LogonType === 10 ? 'remote - RDP' : r.LogonType === 11 ? 'interactive - cached' : (r.LogonTypeName || `Type ${r.LogonType}`);\n  const ip = (r.IpAddress && r.IpAddress !== '127.0.0.1' && r.IpAddress !== '::1') ? ` - IP ${esc(r.IpAddress)}` : '';\n  byDay.get(r.Date).push(`• <b>${esc(r.Time)}</b> — user <b>${esc(r.User)}</b> logged on to <b>${esc(r.Computer)}</b> <b>${esc(method)}</b> (Logon Type ${r.LogonType})${ip}`);\n}\n\nconst title = `<b>Human logons — ${esc(req.computerName || '')} (total ${deduped.length})</b>`;\nlet html = title + '\\n\\n';\nconst order = Array.from(byDay.keys()).sort((a,b) => { const toISO = d => d.split('.').reverse().join('-'); return new Date(toISO(a)) - new Date(toISO(b)); });\nif (order.length === 0) {\n  html += 'No human logons to send.';\n} else {\n  for (const d of order) html += `<b>${esc(d)}</b>\\n` + byDay.get(d).join('\\n') + '\\n\\n';\n}\nreturn [{ json: { html: html.trimEnd() } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [208, 0],
+      "name": "Code"
+    },
+    {
+      "parameters": {
+        "chatId": "<YOUR_TELEGRAM_CHAT_ID>",
+        "text": "={{ $json.html }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [416, 0],
+      "name": "Send to Telegram",
+      "credentials": {}
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Code", "type": "main", "index": 0 }]] },
+    "Code": { "main": [[{ "node": "Send to Telegram", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "tags": []
+}
